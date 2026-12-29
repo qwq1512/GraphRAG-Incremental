@@ -1,12 +1,14 @@
 # GraphRAG-Incremental
 
-**为 GraphRAG 索引增量更新文档、知识图谱和社区报告。** PGLR（Provenance-Guided Local Reconstruction）按文本块追踪实体和关系的来源，让文档换版时可以撤回旧证据、复用未变内容，并保留其他文档仍然支持的知识。
+**English** · [简体中文](README.zh-CN.md)
 
-例如，两份手册都提到同一台设备，其中一份把温度上限从 60°C 改为 55°C。更新时，PGLR 只对新增或改写的文本块做抽取。旧块对设备的贡献会被撤回，另一份手册提供的证据仍然保留。社区和报告是否需要重建，取决于这些变化影响了图中的哪些节点。
+Update a GraphRAG index when documents change. This fork of Microsoft GraphRAG 3.3.0 adds [a Python API](packages/graphrag/graphrag/api/incremental.py) for document replacement. The original `graphrag update` command is unchanged.
 
-## 快速开始
+Suppose two manuals describe the same device. One manual lowers the temperature limit from 60°C to 55°C. Provenance-Guided Local Reconstruction (PGLR) tracks which text chunks support each entity and relationship. It withdraws the old chunk's contribution, extracts facts from the revised text, and keeps the evidence from the other manual. It then checks which communities and reports need updating.
 
-本 fork 基于 Microsoft GraphRAG 3.3.0，新增 Python API `graphrag.api.incremental`，原有 `graphrag update` 命令保持不变。建议使用 Python 3.11。在虚拟环境中进入仓库根目录，安装依赖并运行测试。下面的增量测试使用合成文档和模拟回调，无需 API Key。
+## Quick start
+
+Use a Python 3.11 virtual environment. The tests below use synthetic documents and mock model callbacks, so you can run them without an API key.
 
 ```bash
 git clone https://github.com/qwq1512/GraphRAG-Incremental.git
@@ -15,9 +17,9 @@ python -m pip install -e ./packages/graphrag
 python -m unittest discover -s tests/unit/indexing/update -p test_incremental.py -v
 ```
 
-### 查看换版后需要重新抽取的文本块
+### Preview a document replacement
 
-下面的示例把每行当作一个文本块。手册换了文件名，第二行的温度上限也变了。运行后可看到第一行仍能复用。
+This example treats each line as a chunk. The filename changes, but the first line stays the same. The output `1 1` means the index can reuse one chunk and needs to extract facts from one new chunk.
 
 ```python
 from graphrag.index.update.incremental.chunk_diff import compute_chunk_diff
@@ -38,9 +40,9 @@ diff = compute_chunk_diff(
 print(diff.reused_chunk_count, len(diff.added_chunk_ids))  # 1 1
 ```
 
-### 更新已有索引
+### Update an existing index
 
-**传入更新后的完整文档集合。** `new_corpus` 的键是唯一文档标题，值是全文。省略的旧标题会被视为撤回。保持前后两次的分块规则一致，有助于复用未变文本。
+**Pass the complete corpus after the update.** Map each unique document title to its full text in `new_corpus`. PGLR treats any previous title missing from this mapping as a withdrawal. Keep the chunking rules consistent across runs to maximize reuse.
 
 ```python
 from pathlib import Path
@@ -56,34 +58,37 @@ def update(corpus, extractor, report_llm):
     )
 ```
 
-首次建图可以用 `empty_graphrag_tables()` 作为输入。已有索引需提供六张 Parquet 表，分别为 `documents`、`text_units`、`entities`、`relationships`、`communities` 和 `community_reports`。
+For a first build, pass `empty_graphrag_tables()` as the first argument to `run_pglr_update`. For an existing index, the input directory must contain six Parquet tables named `documents`, `text_units`, `entities`, `relationships`, `communities`, and `community_reports`.
 
-调用方提供两个回调，模型服务和凭据由调用方管理。
+Your application manages model credentials and supplies two callbacks.
 
-- `extractor(text_unit_id, text)` 返回 [ChunkExtractionOutput](packages/graphrag/graphrag/index/update/incremental/provenance_graph.py)，包含实体、关系和可选的调用统计。
-- `report_llm(prompt)` 返回 [ModelResult](packages/graphrag/graphrag/index/update/incremental/model_result.py)，其中 `text` 为报告 JSON 字符串。字段示例见 [测试中的 _mock_report_llm](tests/unit/indexing/update/test_incremental.py)。
+- `extractor(text_unit_id, text)` returns a [ChunkExtractionOutput](packages/graphrag/graphrag/index/update/incremental/provenance_graph.py) with entities, relationships, and optional usage statistics.
+- `report_llm(prompt)` returns a [ModelResult](packages/graphrag/graphrag/index/update/incremental/model_result.py) whose `text` field contains the report as a JSON string. See [`_mock_report_llm`](tests/unit/indexing/update/test_incremental.py) for the expected fields.
 
-同名换版示例见 `test_same_title_replacement_after_parquet_roundtrip`。它将两份文档的索引写入 Parquet，重新加载后只修改一份文档，检查共享实体的描述和来源。完整的换版示例见同一测试文件中的 `test_10_doc_single_replacement_achieves_high_token_savings_and_zero_stale`。它构建十份模拟文档，替换其中一份，并检查旧证据、报告复用和向量同步计划。
+The [integration examples](tests/unit/indexing/update/test_incremental.py) cover two common cases.
 
-## 更新流程
+- `test_same_title_replacement_after_parquet_roundtrip` reloads a two-document index from disk, edits one document under its existing title, and checks the shared entity's description and sources.
+- `test_10_doc_single_replacement_achieves_high_token_savings_and_zero_stale` replaces one of ten synthetic documents and checks for stale evidence, report reuse, and planned vector changes.
 
-| 步骤 | 处理方式 |
+## How updates work
+
+| Stage | What happens |
 | --- | --- |
-| [文本差分](packages/graphrag/graphrag/index/update/incremental/chunk_diff.py) | 统一换行符并去掉首尾空白，按内容哈希匹配文本块。默认使用 1200 token 的窗口，重叠 100 token。 |
-| [图谱更新](packages/graphrag/graphrag/index/update/incremental/provenance_graph.py) | 按来源调整实体和关系的支持集合，合并新抽取结果。 |
-| [社区更新](packages/graphrag/graphrag/index/update/incremental/community_impact.py) | 在受影响区域运行 Leiden 聚类。受影响社区比例超过 `fallback_threshold`（默认 0.65）时，改为全图重新聚类。 |
-| [报告更新](packages/graphrag/graphrag/index/update/incremental/report_updater.py) | 复用符合条件的报告，对需要更新的社区生成报告并校验引用。 |
-| [向量同步](packages/graphrag/graphrag/index/update/incremental/pipeline.py) | 列出文本块、实体和报告中需要删除或重新嵌入的 ID。 |
+| [Chunk comparison](packages/graphrag/graphrag/index/update/incremental/chunk_diff.py) | Normalize line endings, trim outer whitespace, and match chunks by content hash. Default windows span 1,200 tokens with a 100-token overlap. |
+| [Graph update](packages/graphrag/graphrag/index/update/incremental/provenance_graph.py) | Remove retired sources from entities and relationships, then merge newly extracted facts. |
+| [Community detection](packages/graphrag/graphrag/index/update/incremental/community_impact.py) | Run Leiden clustering in affected regions. Recluster the full graph when the fraction of affected communities exceeds `fallback_threshold` (default `0.65`). |
+| [Report update](packages/graphrag/graphrag/index/update/incremental/report_updater.py) | Reuse eligible reports, regenerate the others, and check citations. |
+| [Vector sync plan](packages/graphrag/graphrag/index/update/incremental/pipeline.py) | Identify text unit, entity, and report IDs to delete or embed. |
 
-## 使用更新结果
+## Use the results
 
-`result["tables"]` 包含更新后的六张表。建议先写入新目录，检查 `result["metrics"]["correctness"]` 中的报告失败数等指标，再切换线上索引。模型用量统计依赖回调返回的数据。
+`result["tables"]` holds the six updated tables. Write them to a new directory and review `result["metrics"]["correctness"]`, including the failed report count, before switching to the new index. Usage metrics depend on the statistics your callbacks return.
 
-`result["vector_sync"]` 是同步计划。调用方需要据此计算嵌入并写入自己的向量库。仅保存 Parquet 文件不会更新向量检索结果。
+`result["vector_sync"]` describes the pending vector changes. Your application must generate embeddings and apply the changes to its vector store. Saving the Parquet files alone leaves vector search unchanged.
 
 ---
 
-## Upstream README · Microsoft GraphRAG
+## Microsoft GraphRAG upstream README
 
 > [!WARNING]
 > GraphRAG is a research project that explores the functional use of graphs to form a targeted context for question answering. Since our first release in July 2024 the capabilities of frontier models have changed dramatically, and our portfolio of research projects has diversified to match. This project is largely in maintenance mode, and won't be accepting new PRs or implementing new features. We'll perform bug fixes and dependency updates as appropriate, particularly to address CVEs as they arise.
