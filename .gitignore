@@ -67,3 +67,9 @@ packages/*/LICENSE
 # Notebooks outputs
 packages/graphrag-*/example_notebooks/**/output
 packages/graphrag-*/example_notebooks/**/cache
+# Local snapshots and credentials
+/docs/
+.env.*
+*.parquet
+/index-v1/
+/index-v2/
